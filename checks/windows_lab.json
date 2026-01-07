@@ -1,0 +1,271 @@
+{
+  "meta": {
+    "name": "Windows Standalone Security Lab",
+    "version": "1.0",
+    "baseline": "CIS IG1",
+    "platform": "windows",
+    "notes": "For education and lab use only"
+  },
+  "items": [
+    {
+      "id": 1,
+      "description": "Disable Guest account",
+      "risk": "High",
+      "cis": "CIS v8 5.2",
+      "nist": "AC-2",
+      "check": {
+        "type": "powershell_bool",
+        "command": "(Get-LocalUser -Name 'Guest').Enabled",
+        "expected": false
+      }
+    },
+    {
+      "id": 2,
+      "description": "Rename built-in Administrator (RID-500)",
+      "risk": "High",
+      "cis": "CIS v8 5.3",
+      "nist": "AC-2",
+      "check": {
+        "type": "powershell_string_not",
+        "command": "(Get-LocalUser | Where-Object {$_.SID -like '*-500'}).Name",
+        "expected": "Administrator"
+      }
+    },
+    {
+      "id": 3,
+      "description": "Minimum password length >= 12",
+      "risk": "High",
+      "cis": "CIS v8 5.2",
+      "nist": "IA-5",
+      "check": {
+        "type": "secedit_min",
+        "key": "MinimumPasswordLength",
+        "expected": 12
+      }
+    },
+    {
+      "id": 4,
+      "description": "Password complexity enabled",
+      "risk": "High",
+      "cis": "CIS v8 5.2",
+      "nist": "IA-5",
+      "check": {
+        "type": "secedit_equals",
+        "key": "PasswordComplexity",
+        "expected": 1
+      }
+    },
+    {
+      "id": 5,
+      "description": "Account lockout threshold >= 5",
+      "risk": "Medium",
+      "cis": "CIS v8 6.3",
+      "nist": "AC-7",
+      "check": {
+        "type": "secedit_min",
+        "key": "LockoutBadCount",
+        "expected": 5
+      }
+    },
+    {
+      "id": 6,
+      "description": "Windows Firewall enabled (all profiles)",
+      "risk": "High",
+      "cis": "CIS v8 13.4",
+      "nist": "SC-7",
+      "check": {
+        "type": "powershell_bool",
+        "command": "(Get-NetFirewallProfile | Where-Object {$_.Enabled -eq $false}).Count",
+        "expected": 0
+      }
+    },
+    {
+      "id": 7,
+      "description": "Disable SMBv1",
+      "risk": "High",
+      "cis": "CIS v8 9.2",
+      "nist": "SC-7",
+      "check": {
+        "type": "powershell_string",
+        "command": "(Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol).State",
+        "expected": "Disabled"
+      }
+    },
+    {
+      "id": 8,
+      "description": "Disable AutoRun (USB)",
+      "risk": "Medium",
+      "cis": "CIS v8 10.3",
+      "nist": "SI-3",
+      "check": {
+        "type": "registry_dword",
+        "path": "HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "value_name": "NoDriveTypeAutoRun",
+        "expected": 255
+      },
+      "enforce": {
+        "type": "registry_dword",
+        "value": 255
+      }
+    },
+    {
+      "id": 9,
+      "description": "Defender real-time protection enabled",
+      "risk": "High",
+      "cis": "CIS v8 10.1",
+      "nist": "SI-3",
+      "check": {
+        "type": "powershell_bool",
+        "command": "(Get-MpPreference).DisableRealtimeMonitoring",
+        "expected": false
+      }
+    },
+    {
+      "id": 10,
+      "description": "Defender cloud-delivered protection enabled",
+      "risk": "Medium",
+      "cis": "CIS v8 10.1",
+      "nist": "SI-3",
+      "check": {
+        "type": "powershell_not_equals",
+        "command": "(Get-MpPreference).MAPSReporting",
+        "expected": 0
+      }
+    },
+    {
+      "id": 11,
+      "description": "Tamper Protection enabled",
+      "risk": "High",
+      "cis": "CIS v8 4.8",
+      "nist": "SI-7",
+      "check": {
+        "type": "powershell_bool",
+        "command": "(Get-MpComputerStatus).IsTamperProtected",
+        "expected": true
+      }
+    },
+    {
+      "id": 12,
+      "description": "Windows Update service running",
+      "risk": "High",
+      "cis": "CIS v8 7.4",
+      "nist": "SI-2",
+      "check": {
+        "type": "service_running",
+        "service": "wuauserv"
+      }
+    },
+    {
+      "id": 13,
+      "description": "Remote Desktop disabled",
+      "risk": "Medium",
+      "cis": "CIS v8 12.7",
+      "nist": "AC-17",
+      "check": {
+        "type": "registry_dword",
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Terminal Server",
+        "value_name": "fDenyTSConnections",
+        "expected": 1
+      },
+      "enforce": {
+        "type": "registry_dword",
+        "value": 1
+      }
+    },
+    {
+      "id": 14,
+      "description": "Audit Logon success and failure enabled",
+      "risk": "Medium",
+      "cis": "CIS v8 8.2",
+      "nist": "AU-2",
+      "check": {
+        "type": "auditpol",
+        "subcategory": "Logon",
+        "expected": "Success and Failure"
+      }
+    },
+    {
+      "id": 15,
+      "description": "Audit Policy Change enabled",
+      "risk": "Medium",
+      "cis": "CIS v8 8.5",
+      "nist": "AU-2",
+      "check": {
+        "type": "auditpol",
+        "subcategory": "Policy Change",
+        "expected": "Success and Failure"
+      }
+    },
+    {
+      "id": 16,
+      "description": "System drive uses NTFS",
+      "risk": "Low",
+      "cis": "CIS v8 3.11",
+      "nist": "SC-28",
+      "check": {
+        "type": "powershell_string",
+        "command": "(Get-Volume -DriveLetter C).FileSystem",
+        "expected": "NTFS"
+      }
+    },
+    {
+      "id": 17,
+      "description": "BitLocker enabled on system drive",
+      "risk": "High",
+      "cis": "CIS v8 3.11",
+      "nist": "SC-28",
+      "check": {
+        "type": "powershell_string_contains",
+        "command": "(manage-bde -status C:) | Out-String",
+        "expected": "Protection On"
+      }
+    },
+    {
+      "id": 18,
+      "description": "Disable AutoAdminLogon",
+      "risk": "High",
+      "cis": "CIS v8 5.6",
+      "nist": "IA-2",
+      "check": {
+        "type": "registry_string_not",
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+        "value_name": "AutoAdminLogon",
+        "expected": "1"
+      },
+      "enforce": {
+        "type": "registry_string",
+        "value": "0"
+      }
+    },
+    {
+      "id": 19,
+      "description": "Disable admin shares (AutoShareWks)",
+      "risk": "Medium",
+      "cis": "CIS v8 12.4",
+      "nist": "AC-3",
+      "check": {
+        "type": "registry_dword",
+        "path": "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters",
+        "value_name": "AutoShareWks",
+        "expected": 0
+      },
+      "enforce": {
+        "type": "registry_dword",
+        "value": 0
+      }
+    },
+    {
+      "id": 20,
+      "description": "System Restore enabled (recovery readiness)",
+      "risk": "Low",
+      "cis": "CIS v8 11.1",
+      "nist": "CP-2",
+      "check": {
+        "type": "registry_dword",
+        "path": "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SystemRestore",
+        "value_name": "DisableSR",
+        "expected": 0
+      }
+    }
+  ]
+}
