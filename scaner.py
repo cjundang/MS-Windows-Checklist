@@ -1,15 +1,14 @@
-import argparse
-import ctypes
-import csv
 import json
 import subprocess
+import ctypes
 import sys
-from dataclasses import dataclass
-from datetime import datetime
-from typing import Optional, List, Tuple
-
+import tempfile
+import os
+import argparse
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+from tkinter import ttk, messagebox
+from abc import ABC, abstractmethod
+from typing import List
 
 # ============================================================
 # Utilities
@@ -24,7 +23,7 @@ def is_admin():
     except Exception:
         return False
 
-def run_powershell(cmd: str) -> Tuple[int, str]:
+def run_powershell(cmd: str):
     p = subprocess.run(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd],
         capture_output=True, text=True
@@ -45,95 +44,183 @@ def reg_set(path: str, name: str, value, kind="DWord"):
     rc, _ = run_powershell(cmd)
     return rc == 0
 
-# ============================================================
-# Data Model
-# ============================================================
+def get_secedit_value(key: str):
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".cfg") as f:
+        cfg = f.name
 
-RISK_WEIGHT = {"High": 5, "Medium": 3, "Low": 1}
+    run_powershell(f"secedit /export /cfg '{cfg}' /quiet")
 
-@dataclass
-class CheckItem:
-    id: int
-    description: str
-    risk: str
-    cis: str
-    nist: str
-    check_type: str
-    path: str
-    value_name: str
-    expected: str
-    enforce_value: Optional[str] = None
-    status: str = "UNKNOWN"
-    evidence: str = ""
+    value = None
+    with open(cfg, encoding="utf-16") as f:
+        for line in f:
+            if line.strip().startswith(key):
+                _, v = line.split("=")
+                value = v.strip()
+                break
 
-    @property
-    def weight(self):
-        return RISK_WEIGHT.get(self.risk, 1)
+    os.remove(cfg)
+    return value
 
 # ============================================================
-# Load checklist
+# Base Check
 # ============================================================
 
-def load_checklist(json_path: str) -> List[CheckItem]:
-    with open(json_path, "r", encoding="utf-8") as f:
+class BaseCheck(ABC):
+    def __init__(self, item: dict):
+        self.id = item["id"]
+        self.description = item["description"]
+        self.risk = item["risk"]
+        self.cis = item["cis"]
+        self.nist = item["nist"]
+        self.check = item["check"]
+        self.enforce_cfg = item.get("enforce", {})
+        self.status = "UNKNOWN"
+        self.evidence = ""
+
+    @abstractmethod
+    def evaluate(self) -> bool:
+        pass
+
+    def enforce(self) -> bool:
+        return False
+
+# ============================================================
+# Registry Check
+# ============================================================
+
+class RegistryCheck(BaseCheck):
+    def evaluate(self) -> bool:
+        path = self.check["path"]
+        name = self.check["value_name"]
+        expected = str(self.check["expected"])
+
+        val = reg_get(path, name)
+        self.evidence = f"{name}={val}"
+        return str(val) == expected
+
+    def enforce(self) -> bool:
+        if "value" not in self.enforce_cfg:
+            return False
+        return reg_set(
+            self.check["path"],
+            self.check["value_name"],
+            self.enforce_cfg["value"]
+        )
+
+# ============================================================
+# PowerShell Check
+# ============================================================
+
+class PowerShellCheck(BaseCheck):
+    def evaluate(self) -> bool:
+        cmd = self.check["command"]
+        expected = str(self.check.get("expected", ""))
+
+        rc, out = run_powershell(cmd)
+        self.evidence = out
+
+        t = self.check["type"]
+        if t.endswith("_not"):
+            return out != expected
+        if t.endswith("_contains"):
+            return expected in out
+        return out == expected
+
+# ============================================================
+# Secedit Check
+# ============================================================
+
+class SeceditCheck(BaseCheck):
+    def evaluate(self) -> bool:
+        key = self.check["key"]
+        expected = int(self.check["expected"])
+        actual = get_secedit_value(key)
+
+        self.evidence = f"{key}={actual}"
+
+        if actual is None:
+            return False
+
+        actual = int(actual)
+        t = self.check["type"]
+
+        if t == "secedit_min":
+            return actual >= expected
+        if t == "secedit_equals":
+            return actual == expected
+
+        return False
+
+# ============================================================
+# Audit Policy Check
+# ============================================================
+
+class AuditPolicyCheck(BaseCheck):
+    def evaluate(self) -> bool:
+        sub = self.check["subcategory"]
+        expected = self.check["expected"]
+
+        rc, out = run_powershell(
+            f"auditpol /get /subcategory:'{sub}'"
+        )
+        self.evidence = out
+        return expected in out
+
+# ============================================================
+# Service Check
+# ============================================================
+
+class ServiceCheck(BaseCheck):
+    def evaluate(self) -> bool:
+        svc = self.check["service"]
+        rc, out = run_powershell(
+            f"(Get-Service '{svc}').Status"
+        )
+        self.evidence = out
+        return out.strip() == "Running"
+
+# ============================================================
+# Factory
+# ============================================================
+
+def build_check(item: dict) -> BaseCheck:
+    t = item["check"]["type"]
+
+    if t.startswith("registry"):
+        return RegistryCheck(item)
+    if t.startswith("powershell"):
+        return PowerShellCheck(item)
+    if t.startswith("secedit"):
+        return SeceditCheck(item)
+    if t == "auditpol":
+        return AuditPolicyCheck(item)
+    if t == "service_running":
+        return ServiceCheck(item)
+
+    raise ValueError(f"Unsupported check type: {t}")
+
+# ============================================================
+# Load Checklist
+# ============================================================
+
+def load_checklist(path: str) -> List[BaseCheck]:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
-
-    items = []
-    for x in data["items"]:
-        items.append(CheckItem(
-            id=x["id"],
-            description=x["description"],
-            risk=x["risk"],
-            cis=x["cis"],
-            nist=x["nist"],
-            check_type=x["check"]["type"],
-            path=x["check"]["path"],
-            value_name=x["check"]["value_name"],
-            expected=str(x["check"]["expected"]),
-            enforce_value=str(x.get("enforce", {}).get("value"))
-        ))
-    return items
+    return [build_check(x) for x in data["items"]]
 
 # ============================================================
 # Engine
 # ============================================================
 
-def evaluate(it: CheckItem) -> Tuple[bool, str]:
-    val = reg_get(it.path, it.value_name)
-    if it.check_type == "registry_dword":
-        return str(val) == it.expected, f"{it.value_name}={val}"
-    if it.check_type == "registry_string_not":
-        return str(val) != it.expected, f"{it.value_name}={val}"
-    return False, "Unsupported check"
+def run(items: List[BaseCheck], mode="audit"):
+    for i in items:
+        ok = i.evaluate()
+        i.status = "PASS" if ok else "FAIL"
 
-def enforce(it: CheckItem) -> bool:
-    if it.enforce_value is None:
-        return False
-    kind = "DWord" if it.check_type == "registry_dword" else "String"
-    return reg_set(it.path, it.value_name, it.enforce_value, kind)
-
-def run(items: List[CheckItem], mode: str):
-    for it in items:
-        ok, ev = evaluate(it)
-        it.status = "PASS" if ok else "FAIL"
-        it.evidence = ev
-
-        if mode == "enforce" and not ok and it.enforce_value:
-            if enforce(it):
-                ok2, ev2 = evaluate(it)
-                it.status = "ENFORCED" if ok2 else "FAIL"
-                it.evidence = ev2
-
-# ============================================================
-# Export
-# ============================================================
-
-def export_csv(items, path):
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["ID", "Description", "Risk", "Status", "Evidence"])
-        for i in items:
-            w.writerow([i.id, i.description, i.risk, i.status, i.evidence])
+        if mode == "enforce" and not ok:
+            if i.enforce():
+                ok2 = i.evaluate()
+                i.status = "ENFORCED" if ok2 else "FAIL"
 
 # ============================================================
 # GUI
@@ -142,21 +229,30 @@ def export_csv(items, path):
 class App:
     def __init__(self, root, items):
         self.items = items
-        root.title("Windows Security Scanner (JSON-driven)")
+        root.title("Windows CIS v8 Scanner")
 
         ttk.Button(root, text="Audit", command=self.audit).pack(pady=4)
         ttk.Button(root, text="Enforce", command=self.enforce).pack(pady=4)
 
-        self.tree = ttk.Treeview(root, columns=("id","risk","status","desc","ev"), show="headings")
-        for c in ("id","risk","status","desc","ev"):
+        self.tree = ttk.Treeview(
+            root,
+            columns=("id", "risk", "status", "desc", "ev"),
+            show="headings"
+        )
+        for c in ("id", "risk", "status", "desc", "ev"):
             self.tree.heading(c, text=c.upper())
         self.tree.pack(fill="both", expand=True)
+
         self.refresh()
 
     def refresh(self):
         self.tree.delete(*self.tree.get_children())
         for i in self.items:
-            self.tree.insert("", "end", values=(i.id, i.risk, i.status, i.description, i.evidence))
+            self.tree.insert(
+                "",
+                "end",
+                values=(i.id, i.risk, i.status, i.description, i.evidence)
+            )
 
     def audit(self):
         run(self.items, "audit")
@@ -170,13 +266,13 @@ class App:
         self.refresh()
 
 # ============================================================
-# Main
+# Main (AS REQUESTED)
 # ============================================================
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--checklist", default="checks/windows_lab.json")
-    ap.add_argument("--mode", choices=["audit","enforce"])
+    ap.add_argument("--mode", choices=["audit", "enforce"])
     ap.add_argument("--gui", action="store_true")
     args = ap.parse_args()
 
